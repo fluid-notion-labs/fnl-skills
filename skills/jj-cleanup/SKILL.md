@@ -5,104 +5,49 @@ description: Removes the local jj bookmarks, revisions, and workspaces left behi
 
 # jj-cleanup
 
-`jj-cleanup` ([HotThoughts/jj-cleanup](https://github.com/HotThoughts/jj-cleanup)) deletes the local
-bookmarks, revisions, and workspaces that outlive the GitHub pull requests they were opened for. It
-plans first, prints exactly what it would remove, and asks before changing anything. It is not
-`git clean`: no file is ever removed from a working copy.
+[HotThoughts/jj-cleanup](https://github.com/HotThoughts/jj-cleanup) deletes the local bookmarks, revisions, and workspaces that outlive the GitHub PRs they were opened for. It plans first, shows exactly what it would remove, and asks before changing anything. It never removes files from a working copy.
 
-## Prerequisite: binary plus aliases
+## Install
 
-If `jj cleanup` or `jj cl` report an unknown alias, or `jj-cleanup` is not on `PATH`, the tool is not
-installed. Surface this to the user rather than installing silently — the shell installer pipes a
-remote script into `sh`:
+If `jj cleanup` / `jj cl` report an unknown alias or `jj-cleanup` isn't on `PATH`, surface that to the user rather than installing silently (the installer pipes a remote script into `sh`):
 
 ```bash
 curl -LsSf https://github.com/HotThoughts/jj-cleanup/releases/latest/download/jj-cleanup-installer.sh | sh
-jj-cleanup util install-aliases      # writes `jj cleanup` and `jj cl`
+jj-cleanup util install-aliases    # writes `jj cleanup` and `jj cl` aliases
 ```
 
-With Cargo: `cargo install --git https://github.com/HotThoughts/jj-cleanup` then
-`jj-cleanup util install-aliases`. The installer targets user config; `--repo` scopes the aliases to
-the current repository. By hand, the aliases are:
-
-```toml
-[aliases]
-cleanup = ["util", "exec", "--", "jj-cleanup"]
-cl = ["util", "exec", "--", "jj-cleanup"]
-```
-
-Requirements: jj 0.44 or newer (it refuses older versions — workspace cleanup needs the directory a
-workspace reports) and an authenticated `gh`, which owns all GitHub access.
-
-Check the install with `jj-cleanup --version` and `jj config get aliases.cleanup`.
+Or `cargo install --git https://github.com/HotThoughts/jj-cleanup`, then `jj-cleanup util install-aliases` (`--repo` scopes aliases to the current repository). Requires jj ≥ 0.44 and authenticated `gh` (owns all GitHub access). Verify: `jj-cleanup --version`.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
-| `jj cleanup list` | Print the plan. Always a dry run, never applies. |
+| `jj cleanup list` | Print the plan. Dry run, never applies. |
 | `jj cleanup` | Plan, prompt, apply. |
-| `jj cleanup -y` | Plan and apply without the prompt. |
-| `jj cleanup lock <bookmark>...` | Never treat these bookmarks as candidates. Repo-scoped. |
+| `jj cleanup -y` | Plan and apply, no prompt. |
+| `jj cleanup lock <bookmark>...` | Never treat these as candidates (repo-scoped config). |
 | `jj cleanup unlock <bookmark>...` | Stop protecting them. |
-| `jj cleanup util dump` | Print the gathered jj and gh state as JSON — use to debug "nothing to clean". |
-| `jj cleanup util install-aliases` | Write the `cleanup` and `cl` aliases. |
+| `jj cleanup util dump` | Gathered jj/gh state as JSON — debug "nothing to clean". |
 
-Options: `--state merged` (default) or `closed`; `--scan quick` (default, the repository `gh`
-resolves) or `deep` (every GitHub remote); `--dry-run`; `--no-fetch`; `--no-workspaces`;
-`--remove`; `-y`. Exit codes: 0 for success including a plan with nothing to do, 1 for an error or
-an abort.
+Options: `--state merged` (default) / `closed`; `--scan quick` (default) / `deep` (every GitHub remote); `--dry-run`; `--no-fetch`; `--no-workspaces`; `--remove`; `-y`. Exit 0 = success including an empty plan; 1 = error or abort.
 
 ## Workflow
 
-`jj cleanup` runs a fetch before planning unless `--no-fetch` is passed. Reviewing before applying is
-the point of the tool, so drive it in two steps:
+`jj cleanup` fetches before planning unless `--no-fetch`. Review before applying:
 
 ```bash
-jj git fetch                 # optional; cleanup fetches too
-jj cleanup list              # review the plan
-jj cleanup                   # interactive, or `jj cleanup -y` after the user confirms
-jj bookmark list && jj log   # verify
+jj cleanup list    # review the plan
+jj cleanup         # interactive, or `jj cleanup -y` after the user confirms
+jj bookmark list && jj log    # verify
 ```
 
-The plan names each action, e.g.:
-
-```
-  abandon 1 revision for bookmark "docs-jj-gh-stack"
-```
-
-Applying deletes the bookmark and abandons its revisions: they leave `jj log` and `all()`, while
-squash-merged work is already in trunk. The abandoned revision stays addressable by change or commit
-id and recoverable with `jj undo` or `jj op restore`.
-
-Agents: never pass `-y` before showing the user the plan. `list` and `--dry-run` change nothing, but
-they may record a snapshot operation for a workspace that has uncommitted changes, because reading
-that state snapshots it (`--no-workspaces` reads no workspace and records nothing).
+Applying deletes the bookmark and abandons its revisions — they leave `jj log` and `all()`, but stay addressable by change/commit id and recoverable with `jj undo` / `jj op restore`. Squash-merged work is already in trunk. **Never pass `-y` before showing the user the plan.** `list`/`--dry-run` change nothing, but may record a snapshot operation for a workspace with uncommitted changes (`--no-workspaces` avoids this).
 
 ## Why a bookmark is kept
 
-A bookmark is a candidate only when it has at least one associated pull request, none of those pull
-requests is open, at least one is in the requested state set, and the bookmark is not locked, not
-conflicted, not the default branch, and not sitting on trunk. Otherwise the run reports `Nothing to
-clean` plus a `skipped:` and `warnings:` list. Real lines:
+A bookmark is a candidate only when: it has an associated PR, none of those PRs is open, at least one is in the requested state, and it isn't locked, conflicted, the default branch, or on trunk. Otherwise it reports `Nothing to clean` plus `skipped:` / `warnings:` lists (e.g. `bookmark "x": checked out in a workspace`, `bookmark "x": locked`, `workspace "default": is the primary workspace`).
 
-```
-skipped:
-  bookmark "docs-jj-gh-stack": checked out in a workspace
-  bookmark "docs-jj-gh-stack": locked
-  workspace "default": is the primary workspace
-
-warnings:
-  bookmark "docs-gh-stack-demo" carries a trailer for #8, which was opened from "docs-jj-gh-stack"
-```
-
-A pull request is associated either by a `PR: #N` trailer on the bookmark's tip commit, or by a pull
-request whose head branch has the bookmark's name and whose head commit matches the tip. Since
-cleanup abandons revisions and leaves the user's uncommitted work alone, it also protects a bookmark
-whose revisions are still held by a kept bookmark or by a workspace this run leaves alone — a shared
-stack base survives and is retried on a later run.
-
-To make cleanup recognize a pull request, put the trailer in a trailing trailer block:
+A PR is associated either by a `PR: #N` trailer in the trailing trailer block of the bookmark's tip commit, or by a PR whose head branch matches the bookmark name and head commit matches the tip. To make a PR recognized:
 
 ```bash
 jj describe -r <change> -m "feat: add auth
@@ -110,30 +55,19 @@ jj describe -r <change> -m "feat: add auth
 PR: #42"
 ```
 
-A prose mention (`PR: #7 was reverted`) is ignored, and a tip that disagrees with the pull request's
-recorded head is kept with a mismatch warning so local work is not mistaken for the finished
-pull request.
+Prose mentions (`PR: #7 was reverted`) are ignored. A tip disagreeing with the PR's recorded head is kept with a mismatch warning. Cleanup also protects a bookmark whose revisions are still held by a kept bookmark or workspace (a shared stack base survives, retried on a later run).
 
 ## Locks
 
-`jj cleanup lock <bookmark>...` stores the name in repository-scoped jj config
-(`jj-cleanup.locked-bookmarks`), so it travels with the repository and applies in every workspace.
-Use it for a merged pull request whose branch the user still needs locally. `unlock` removes it.
+`jj cleanup lock <bookmark>...` stores the name in repository-scoped config (`jj-cleanup.locked-bookmarks`) — travels with the repo, applies in every workspace. Use for a merged PR whose branch is still needed locally. `unlock` removes.
 
 ## Workspaces
 
-Workspaces participate by default. One is cleaned only when it is clean, is not the primary
-workspace, is not the one being run from, holds a candidate's revisions, and its bookmark is not
-locked; otherwise it is listed as skipped and its checked-out commits are protected. Forgetting a
-workspace does not delete its directory — `--remove` does, and ignored files in that directory are
-lost, which is why `--remove` is never the default.
+Cleaned only when: clean, not the primary workspace, not the one running cleanup, holds a candidate's revisions, bookmark not locked — otherwise listed as skipped and its commits protected. Forgetting a workspace doesn't delete its directory; `--remove` does, and ignored files there are lost, so it's never the default.
 
 ## Notes
 
-- `--state closed` also treats closed-unmerged pull requests as cleanable; the default skips them.
-- A layer of a partially merged stack whose own pull request is still open is kept, per the
-  candidate rules. Clean up after the whole stack merges, or expect the top layers to remain.
-- gh-stack's own plumbing is unrelated: this removes local leftovers, and the stack on GitHub is
-  untouched. Unstacking is `gh stack unstack` (see the `jj-gh-stack` skill).
-- Behaviour above was checked against jj-cleanup 0.1.0 with jj 0.45.1; `jj cleanup <command> --help`
-  and `jj-cleanup --help` are authoritative.
+- `--state closed` also treats closed-unmerged PRs as cleanable; the default skips them.
+- A stack layer whose own PR is still open is kept — clean up after the whole stack merges.
+- gh-stack's plumbing is untouched; unstacking is `gh stack unstack` (see `jj-gh-stack`).
+- Checked against jj-cleanup 0.1.0 with jj 0.45.1; `--help` output is authoritative.
